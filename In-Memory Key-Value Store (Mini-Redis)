@@ -1,0 +1,109 @@
+#include <iostream>
+#include <unordered_map>
+#include <string>
+#include <chrono>
+#include <mutex>
+#include <fstream>
+#include <sstream>
+
+struct Entry {
+    std::string value;
+    std::chrono::steady_clock::time_point expiry;
+    bool has_expiry = false;
+};
+
+class MiniRedis {
+private:
+    std::unordered_map<std::string, Entry> store;
+    mutable std::mutex mtx;
+
+    bool isExpired(const Entry& entry) const {
+        return entry.has_expiry && std::chrono::steady_clock::now() > entry.expiry;
+    }
+
+public:
+    void set(const std::string& key, const std::string& value, int ttl_seconds = -1) {
+        std::lock_guard<std::mutex> lock(mtx);
+        Entry entry{value, {}, false};
+        if (ttl_seconds > 0) {
+            entry.expiry = std::chrono::steady_clock::now() + std::chrono::seconds(ttl_seconds);
+            entry.has_expiry = true;
+        }
+        store[key] = entry;
+        std::cout << "OK\n";
+    }
+
+    void get(const std::string& key) {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto it = store.find(key);
+        if (it == store.end()) {
+            std::cout << "(nil)\n";
+            return;
+        }
+        if (isExpired(it->second)) {
+            store.erase(it);
+            std::cout << "(nil) [expired]\n";
+            return;
+        }
+        std::cout << "\"" << it->second.value << "\"\n";
+    }
+
+    void del(const std::string& key) {
+        std::lock_guard<std::mutex> lock(mtx);
+        std::cout << (store.erase(key) ? "(integer) 1\n" : "(integer) 0\n");
+    }
+
+    void save(const std::string& filename) const {
+        std::lock_guard<std::mutex> lock(mtx);
+        std::ofstream file(filename);
+        for (const auto& [key, entry] : store) {
+            if (!isExpired(entry)) {
+                file << key << "=" << entry.value << "\n";
+            }
+        }
+        std::cout << "Saved snapshot to " << filename << "\n";
+    }
+
+    void load(const std::string& filename) {
+        std::lock_guard<std::mutex> lock(mtx);
+        std::ifstream file(filename);
+        std::string line;
+        while (std::getline(file, line)) {
+            size_t pos = line.find('=');
+            if (pos != std::string::npos) {
+                store[line.substr(0, pos)] = Entry{line.substr(pos + 1), {}, false};
+            }
+        }
+        std::cout << "Loaded snapshot from " << filename << "\n";
+    }
+};
+
+int main() {
+    MiniRedis db;
+    std::string line, cmd, key, val;
+    int ttl;
+
+    std::cout << "MiniRedis CLI (Commands: SET <k> <v> [ttl], GET <k>, DEL <k>, SAVE, LOAD, EXIT)\n";
+    while (std::cout << "> " && std::getline(std::cin, line)) {
+        std::istringstream iss(line);
+        iss >> cmd;
+        if (cmd == "SET" && iss >> key >> val) {
+            ttl = -1;
+            iss >> ttl;
+            db.set(key, val, ttl);
+        } else if (cmd == "GET" && iss >> key) {
+            db.get(key);
+        } else if (cmd == "DEL" && iss >> key) {
+            db.del(key);
+        } else if (cmd == "SAVE") {
+            db.save("dump.db");
+        } else if (cmd == "LOAD") {
+            db.load("dump.db");
+        } else if (cmd == "EXIT") {
+            break;
+        } else {
+            std::cout << "Invalid command.\n";
+        }
+    }
+    return 0;
+}
