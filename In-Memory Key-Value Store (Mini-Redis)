@@ -48,6 +48,44 @@ public:
         std::cout << "\"" << it->second.value << "\"\n";
     }
 
+    void ttl(const std::string& key) {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto it = store.find(key);
+        if (it == store.end() || isExpired(it->second)) {
+            if (it != store.end()) store.erase(it);
+            std::cout << "(integer) -2\n"; // Key does not exist
+            return;
+        }
+        if (!it->second.has_expiry) {
+            std::cout << "(integer) -1\n"; // Key exists, no expiry set
+            return;
+        }
+        auto remaining = std::chrono::duration_cast<std::chrono::seconds>(
+            it->second.expiry - std::chrono::steady_clock::now()
+        ).count();
+        std::cout << "(integer) " << remaining << "s\n";
+    }
+
+    void keys() {
+        std::lock_guard<std::mutex> lock(mtx);
+        int count = 1;
+        for (auto it = store.begin(); it != store.end(); ) {
+            if (isExpired(it->second)) {
+                it = store.erase(it);
+            } else {
+                std::cout << count++ << ") \"" << it->first << "\"\n";
+                ++it;
+            }
+        }
+        if (count == 1) std::cout << "(empty array)\n";
+    }
+
+    void flushall() {
+        std::lock_guard<std::mutex> lock(mtx);
+        store.clear();
+        std::cout << "OK\n";
+    }
+
     void del(const std::string& key) {
         std::lock_guard<std::mutex> lock(mtx);
         std::cout << (store.erase(key) ? "(integer) 1\n" : "(integer) 0\n");
@@ -83,7 +121,7 @@ int main() {
     std::string line, cmd, key, val;
     int ttl;
 
-    std::cout << "MiniRedis CLI (Commands: SET <k> <v> [ttl], GET <k>, DEL <k>, SAVE, LOAD, EXIT)\n";
+    std::cout << "MiniRedis CLI (SET <k> <v> [ttl], GET <k>, TTL <k>, KEYS, DEL <k>, FLUSHALL, SAVE, LOAD, EXIT)\n";
     while (std::cout << "> " && std::getline(std::cin, line)) {
         std::istringstream iss(line);
         iss >> cmd;
@@ -93,8 +131,14 @@ int main() {
             db.set(key, val, ttl);
         } else if (cmd == "GET" && iss >> key) {
             db.get(key);
+        } else if (cmd == "TTL" && iss >> key) {
+            db.ttl(key);
+        } else if (cmd == "KEYS") {
+            db.keys();
         } else if (cmd == "DEL" && iss >> key) {
             db.del(key);
+        } else if (cmd == "FLUSHALL") {
+            db.flushall();
         } else if (cmd == "SAVE") {
             db.save("dump.db");
         } else if (cmd == "LOAD") {
